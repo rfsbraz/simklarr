@@ -115,7 +115,9 @@ def _tokens(kind: str, ids: dict) -> set:
 
 def _history(app, plex, headers, plex_user_is_owner: bool, last_sync) -> dict:
     direction = app.HISTORY_SYNC_DIRECTION
-    simkl_movies, simkl_episodes = simkl_utils.get_simkl_history(headers, date_from=last_sync)
+    simkl_movies, simkl_episodes = simkl_utils.get_simkl_history(
+        headers, date_from=simkl_utils.simkl_history_since(last_sync)
+    )
     plex_movies, plex_episodes = app.get_selected_user_history(mindate=last_sync)
     plex_eps = {k: (v["show"], v["code"]) for k, v in plex_episodes.items()}
     simkl_eps = {k: (v[0], v[1]) for k, v in simkl_episodes.items()}

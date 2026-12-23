@@ -49,7 +49,7 @@ class TestSimklActivities:
         mock_req.return_value = _resp(self.SAMPLE)
         result = get_simkl_last_activities(FAKE_HEADERS)
         assert result["all"] == self.SAMPLE["all"]
-        mock_req.assert_called_once_with("POST", "/sync/activities", FAKE_HEADERS)
+        mock_req.assert_called_once_with("GET", "/sync/activities", FAKE_HEADERS)
 
     @patch("simkl_utils.simkl_request")
     def test_get_activities_error_returns_none(self, mock_req):

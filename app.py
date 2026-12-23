@@ -96,6 +96,7 @@ from simkl_utils import (
     mark_ratings_imported,
     get_simkl_last_activities,
     has_simkl_category_changed,
+    simkl_history_since,
     update_saved_activities,
     sync_plex_playback_to_simkl,
     sync_playback_simkl_to_plex,
@@ -1612,7 +1613,7 @@ def _sync_inner():
 
         logger.info("Provider: Simkl")
         simkl_movies, simkl_episodes = get_simkl_history(
-            headers, date_from=last_sync
+            headers, date_from=simkl_history_since(last_sync)
         )
         logger.info(
             "Retrieved %d movies and %d episodes from Simkl",

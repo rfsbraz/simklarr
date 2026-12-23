@@ -97,7 +97,7 @@ class TestSyncActivities:
         result = get_simkl_last_activities(FAKE_HEADERS)
         assert isinstance(result, dict)
         assert result["all"] == "2025-10-12T09:03:45Z"
-        mock_req.assert_called_once_with("POST", "/sync/activities", FAKE_HEADERS)
+        mock_req.assert_called_once_with("GET", "/sync/activities", FAKE_HEADERS)
 
     @patch("simkl_utils.simkl_request")
     def test_get_last_activities_includes_categories(self, mock_req):

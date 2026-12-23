@@ -881,17 +881,43 @@ def get_simkl_last_activities(headers: dict) -> Optional[dict]:
 
     Simkl recommends calling this first on every sync: the payload carries
     ``*_at``/status timestamps so we can pull only the categories that changed.
-    The endpoint is invoked with POST as documented.
+    Current Simkl docs specify ``GET /sync/activities``. A failure is logged
+    clearly because callers fail open and pull every category.
     """
     try:
-        resp = simkl_request("POST", "/sync/activities", headers)
+        resp = simkl_request("GET", "/sync/activities", headers)
+        status = getattr(resp, "status_code", 200)
+        if status is not None and not (200 <= int(status) < 300):
+            logger.error(
+                "Simkl GET /sync/activities returned HTTP %s; "
+                "delta sync cannot use activity timestamps and will fall back to a full pull.",
+                status,
+            )
+            return None
         data = resp.json()
         if isinstance(data, dict):
             return data
-        logger.warning("Unexpected /sync/activities payload type: %s", type(data))
+        logger.warning(
+            "Unexpected /sync/activities payload type: %s; "
+            "delta sync will fall back to a full pull.",
+            type(data),
+        )
         return None
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Failed to fetch Simkl activities: %s", exc)
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status:
+            logger.error(
+                "Simkl GET /sync/activities failed with HTTP %s (%s); "
+                "delta sync will fall back to a full pull.",
+                status,
+                exc,
+            )
+        else:
+            logger.error(
+                "Simkl GET /sync/activities failed (%s); "
+                "delta sync will fall back to a full pull.",
+                exc,
+            )
         return None
 
 
@@ -923,6 +949,19 @@ def _save_activities(activities: dict) -> None:
 def update_saved_activities(activities: dict) -> None:
     """Public wrapper to persist the latest activities snapshot."""
     _save_activities(activities)
+
+
+def simkl_history_since(fallback: Optional[str] = None) -> Optional[str]:
+    """Return the timestamp to pass as ``date_from`` for a Simkl history read.
+
+    Prefers the saved ``/sync/activities`` ``all`` value, then ``fallback``
+    (usually the last Plex sync time). ``None`` means a full read.
+    """
+    saved = _load_saved_activities()
+    all_ts = saved.get("all") if isinstance(saved, dict) else None
+    if isinstance(all_ts, str) and all_ts:
+        return all_ts
+    return fallback
 
 
 def _dig(data: dict, dotted_path: str):
@@ -1419,6 +1458,122 @@ def sync_playback_simkl_to_plex(plex, headers: dict) -> int:
     return count
 
 
+# History reads ask for every watched episode, including completed shows.
+_HISTORY_ALL_ITEMS_PARAMS = {
+    "extended": "full",
+    "episode_watched_at": "yes",
+    "include_all_episodes": "yes",
+}
+_HISTORY_SLICE_TYPES = ("movies", "shows", "anime")
+# Movies have no watching/hold buckets; shows and anime use every list status.
+_HISTORY_SLICE_STATUSES = {
+    "movies": ("plantowatch", "completed", "dropped"),
+    "shows": ("watching", "plantowatch", "hold", "completed", "dropped"),
+    "anime": ("watching", "plantowatch", "hold", "completed", "dropped"),
+}
+
+
+def _history_all_items_params(date_from: Optional[str] = None) -> dict:
+    params = dict(_HISTORY_ALL_ITEMS_PARAMS)
+    if date_from:
+        params["date_from"] = date_from
+    return params
+
+
+def _simkl_error_text(exc: Exception) -> str:
+    resp = getattr(exc, "response", None)
+    if resp is None:
+        return str(exc)
+    parts = [str(getattr(resp, "text", "") or "")]
+    try:
+        payload = resp.json()
+    except Exception:  # noqa: BLE001
+        payload = None
+    if isinstance(payload, dict):
+        parts.append(str(payload.get("message") or ""))
+        parts.append(str(payload.get("error") or ""))
+    return " ".join(parts)
+
+
+def _is_too_many_episodes_error(exc: Exception) -> bool:
+    resp = getattr(exc, "response", None)
+    if resp is None or getattr(resp, "status_code", None) != 400:
+        return False
+    return "too many episodes" in _simkl_error_text(exc).lower()
+
+
+def _merge_all_items(target: dict, payload: dict) -> None:
+    if not isinstance(payload, dict):
+        return
+    for key in ("movies", "shows", "anime"):
+        items = payload.get(key)
+        if items:
+            target.setdefault(key, []).extend(items)
+
+
+def _read_all_items_payload(headers: dict, endpoint: str, params: dict) -> dict:
+    resp = simkl_request("GET", endpoint, headers, params=params)
+    data = resp.json()
+    if data and isinstance(data, dict):
+        return data
+    return {}
+
+
+def _fetch_history_type_slice(
+    headers: dict,
+    media_type: str,
+    params: dict,
+    *,
+    status: Optional[str] = None,
+) -> dict:
+    if status:
+        endpoint = f"/sync/all-items/{media_type}/{status}/"
+    else:
+        endpoint = f"/sync/all-items/{media_type}/"
+    try:
+        return _read_all_items_payload(headers, endpoint, params)
+    except Exception as exc:  # noqa: BLE001
+        if status is not None or not _is_too_many_episodes_error(exc):
+            raise
+        logger.warning(
+            "Simkl GET %s returned HTTP 400 Too many episodes; "
+            "retrying %s in smaller slices by list status.",
+            endpoint,
+            media_type,
+        )
+        merged: dict = {}
+        for list_status in _HISTORY_SLICE_STATUSES[media_type]:
+            _merge_all_items(
+                merged,
+                _fetch_history_type_slice(
+                    headers, media_type, params, status=list_status
+                ),
+            )
+        return merged
+
+
+def _fetch_simkl_history_all_items(
+    headers: dict, *, date_from: Optional[str] = None
+) -> dict:
+    """Read ``/sync/all-items`` for history, slicing on ``Too many episodes``."""
+    params = _history_all_items_params(date_from)
+    try:
+        return _read_all_items_payload(headers, "/sync/all-items", params)
+    except Exception as exc:  # noqa: BLE001
+        if not _is_too_many_episodes_error(exc):
+            raise
+        logger.warning(
+            "Simkl GET /sync/all-items returned HTTP 400 Too many episodes; "
+            "retrying in smaller slices by media type."
+        )
+        merged: dict = {}
+        for media_type in _HISTORY_SLICE_TYPES:
+            _merge_all_items(
+                merged, _fetch_history_type_slice(headers, media_type, params)
+            )
+        return merged
+
+
 def get_simkl_history(
     headers: dict, *, date_from: Optional[str] = None
 ) -> Tuple[
@@ -1429,8 +1584,8 @@ def get_simkl_history(
 
     Reads ``/sync/all-items`` (movies, shows and anime): completed movies and
     per-episode watch dates. Simkl made ``/sync/history`` POST-only, so it can
-    no longer be read. ``date_from`` is kept for callers but unused, because
-    all-items is always read in full.
+    no longer be read. When ``date_from`` is set, only items changed after that
+    timestamp are requested. A missing timestamp keeps the full read.
 
     Returns:
         Tuple containing:
@@ -1440,20 +1595,11 @@ def get_simkl_history(
     movies: Dict[str, Tuple[str, Optional[int], Optional[str]]] = {}
     episodes: Dict[str, Tuple[str, str, Optional[str]]] = {}
 
-    logger.info("Fetching Simkl all-items (full)…")
-    resp = simkl_request(
-        "GET",
-        "/sync/all-items",
-        headers,
-        # Without include_all_episodes, completed and dropped shows come back
-        # with no episodes.
-        params={
-            "extended": "full",
-            "episode_watched_at": "yes",
-            "include_all_episodes": "yes",
-        },
-    )
-    data = resp.json()
+    if date_from:
+        logger.info("Fetching Simkl all-items (incremental, date_from=%s)…", date_from)
+    else:
+        logger.info("Fetching Simkl all-items (full)…")
+    data = _fetch_simkl_history_all_items(headers, date_from=date_from)
     if data and isinstance(data, dict):
         # Only include movies that are actually watched (completed/watching).
         # The /sync/all-items endpoint returns ALL list statuses including

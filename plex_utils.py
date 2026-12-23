@@ -993,6 +993,8 @@ def update_plex(
     """
     movie_count = 0
     episode_count = 0
+    unmatched_movies = 0
+    unmatched_episodes = 0
     total_items = len(movies) + len(episodes)
 
     # A TV-section query can return every episode, including its external
@@ -1091,8 +1093,9 @@ def update_plex(
             except Exception as exc:
                 logger.debug("GUID search failed for %s: %s", guid, exc)
 
+        unmatched_movies += 1
         if guid:
-            logger.warning(
+            logger.debug(
                 "Skipping unmatched Simkl movie '%s' (%s): "
                 "no Plex movie with GUID %s",
                 title,
@@ -1100,7 +1103,7 @@ def update_plex(
                 guid,
             )
         else:
-            logger.warning(
+            logger.debug(
                 "Skipping unmatched Simkl movie '%s' (%s): "
                 "no external GUID available",
                 title,
@@ -1175,8 +1178,9 @@ def update_plex(
             else None
         )
         if ep_obj is None:
+            unmatched_episodes += 1
             if episode_guid:
-                logger.warning(
+                logger.debug(
                     "Skipping unmatched Simkl episode '%s' %s: "
                     "no Plex episode with GUID %s",
                     show_title,
@@ -1184,7 +1188,7 @@ def update_plex(
                     episode_guid,
                 )
             elif show_guid:
-                logger.warning(
+                logger.debug(
                     "Skipping unmatched Simkl episode '%s' %s: "
                     "no Plex episode under show GUID %s",
                     show_title,
@@ -1192,7 +1196,7 @@ def update_plex(
                     show_guid,
                 )
             else:
-                logger.warning(
+                logger.debug(
                     "Skipping unmatched Simkl episode '%s' %s: "
                     "no usable external GUID available",
                     show_title,
@@ -1208,6 +1212,12 @@ def update_plex(
             logger.debug("Failed marking episode %s - %s as watched: %s", show_title, code, exc)
 
     log_progress(total_items)
+    if unmatched_movies or unmatched_episodes:
+        logger.info(
+            "Skipped %d unmatched Simkl movies and %d unmatched Simkl episodes.",
+            unmatched_movies,
+            unmatched_episodes,
+        )
     if movie_count or episode_count:
         logger.info("Marked %d movies and %d episodes as watched in Plex", movie_count, episode_count)
     else:

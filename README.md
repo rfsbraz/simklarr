@@ -256,7 +256,7 @@ Once configured, Simklarr will keep your libraries in sync on the schedule you c
 ### Container notes
 
 - The app does not run as root. On start the container gives `PUID:PGID` (default `1000:1000`) ownership of `/config` and `/state` when they do not already have it, then drops to that user. Existing folders owned by root keep working. Set `PUID` and `PGID` to match the owner of your folders if you want them to stay that way. If you start the container with `--user`, it runs as that user and changes nothing.
-- The container has a health check that requests `/login` on port 5030 every 30 seconds. If you set `SIMKLARR_ALLOWED_HOSTS`, the check sends the first listed host so it is not rejected. `docker ps` shows the result.
+- The container has a health check that requests `/health` on port 5030 every 30 seconds. `/health` returns 200 while the scheduler is running, idle, or retrying a startup Plex connection, and 503 when sync is expected to run but the scheduler is stopped. If you set `SIMKLARR_ALLOWED_HOSTS`, the check sends the first listed host so it is not rejected. `docker ps` shows the result.
 
 ### Collections and watchlists
 

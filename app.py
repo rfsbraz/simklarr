@@ -10,6 +10,7 @@ Simklarr – Synchronizes Plex watched history with Simkl.
 
 import os
 from urllib.parse import quote, urlsplit
+import atexit
 import json
 import logging
 import secrets
@@ -313,7 +314,7 @@ CSRF_COOKIE_NAME = "simklarr_csrf"
 CSRF_HEADER_NAMES = ("X-CSRFToken", "X-CSRF-Token")
 CSRF_FORM_FIELD = "_csrf_token"
 # Endpoints that must accept unauthenticated / cross-context POSTs.
-CSRF_EXEMPT_ENDPOINTS = {"login_page", "plex_webhook", "static"}
+CSRF_EXEMPT_ENDPOINTS = {"login_page", "plex_webhook", "static", "health"}
 
 # Honor X-Forwarded headers when running behind a reverse proxy so that
 # request.url_root uses the external address and scheme. ``x_for`` is set from
@@ -362,6 +363,15 @@ plex = None  # will hold PlexServer instance
 plex_account = None  # will hold MyPlexAccount instance
 _plex_connection_ok = False  # Flag: True after successful connection, False on failure
 _sync_lock = Lock()  # Prevent concurrent sync execution
+_scheduler_lock = Lock()  # Serialize scheduler start/stop/retry
+# Startup Plex reconnect: exponential backoff capped so a boot-time DNS blip
+# cannot disable sync forever, and Flask/WSGI can come up immediately.
+STARTUP_RETRY_INITIAL_DELAY = 1.0
+STARTUP_RETRY_MAX_DELAY = 30.0
+_startup_retry_stop = Event()
+_startup_retry_thread: Optional[Thread] = None
+_scheduler_expected = False  # True when sync is supposed to be running
+_scheduler_boot_state = "idle"  # idle|starting|retrying|running|failed|stopped
 
 # Sync direction constants
 DIRECTION_BOTH = "both"
@@ -709,6 +719,7 @@ _PW_CHANGE_ALLOWED_ENDPOINTS = {
     "logout",
     "security_status",
     "static",
+    "health",
 }
 
 
@@ -724,6 +735,11 @@ def _security_before_request():
                 request.host, _client_ip(),
             )
             return ("Bad Request", 400)
+
+    # Unauthenticated liveness/readiness probe. Must stay reachable during
+    # login rate limiting, CSRF checks and a forced password change.
+    if request.path == "/health":
+        return None
 
     endpoint = request.endpoint or ""
     authenticated = bool(session.get("authenticated"))
@@ -996,19 +1012,75 @@ def normalize_baseurl(url: Optional[str]) -> Optional[str]:
     return url.rstrip("/")
 
 
-def _build_plex_session() -> requests.Session:
+def _plex_verify_ssl_enabled() -> bool:
+    """Return True when PLEX_VERIFY_SSL asks to verify the local Plex cert."""
+    verify_env = os.environ.get("PLEX_VERIFY_SSL", "false").strip().lower()
+    return verify_env in ("1", "true", "yes", "on")
+
+
+def _local_plex_hosts(baseurl: Optional[str] = None) -> Set[str]:
+    """Hostnames that belong to the configured local Plex server."""
+    hosts: Set[str] = set()
+    candidates = [baseurl]
+    try:
+        _token, stored_baseurl = get_session_credentials()
+        candidates.append(stored_baseurl)
+    except Exception:  # noqa: BLE001 - session storage may not be ready yet
+        pass
+    candidates.append(os.environ.get("PLEX_BASEURL"))
+    for candidate in candidates:
+        normalized = normalize_baseurl(candidate) if candidate else None
+        if not normalized:
+            continue
+        host = urlsplit(normalized).hostname
+        if host:
+            hosts.add(host.lower())
+    return hosts
+
+
+class _PlexSession(requests.Session):
+    """requests.Session that scopes TLS policy to the local Plex host.
+
+    ``PLEX_VERIFY_SSL`` (default false) only applies to the configured Plex
+    server, which is often reached over HTTPS with a self-signed cert.
+    Public Plex endpoints such as ``discover.provider.plex.tv`` always keep
+    certificate verification enabled, even when this session is reused by
+    ``PlexServer.myPlexAccount()``.
+    """
+
+    def __init__(self, local_hosts: Set[str], verify_local: bool):
+        super().__init__()
+        self.trust_env = False
+        # Default verify stays on so any request that bypasses request()
+        # still talks TLS safely to public hosts.
+        self.verify = True
+        self._local_hosts = {host.lower() for host in local_hosts if host}
+        self._verify_local = verify_local
+
+    def verify_for_url(self, url: str) -> bool:
+        host = (urlsplit(url).hostname or "").lower()
+        if host and host in self._local_hosts:
+            return self._verify_local
+        return True
+
+    def request(self, method, url, **kwargs):  # type: ignore[override]
+        if kwargs.get("verify") is None:
+            kwargs["verify"] = self.verify_for_url(url)
+        return super().request(method, url, **kwargs)
+
+
+def _build_plex_session(baseurl: Optional[str] = None) -> requests.Session:
     """Return a configured requests.Session for Plex connections.
 
-    Honors env PLEX_VERIFY_SSL (true/false). Defaults to False to support
-    connecting via https to IPs without valid certs. Disables proxy inheritance
-    from the environment to avoid accidental rerouting.
+    Honors env PLEX_VERIFY_SSL (true/false) for the local Plex server only.
+    Defaults to False for that host to support connecting via https to IPs
+    without valid certs. Public hosts always verify. Disables proxy
+    inheritance from the environment to avoid accidental rerouting.
     """
-    sess = requests.Session()
-    verify_env = os.environ.get("PLEX_VERIFY_SSL", "false").strip().lower()
-    sess.verify = verify_env in ("1", "true", "yes", "on")
-    # Avoid environment proxies interfering with local connections
-    sess.trust_env = False
-    return sess
+    return _PlexSession(
+        local_hosts=_local_plex_hosts(baseurl),
+        verify_local=_plex_verify_ssl_enabled(),
+    )
 
 
 def get_plex_server_legacy():
@@ -1022,7 +1094,7 @@ def get_plex_server_legacy():
         return None
     try:
         from plexapi.server import PlexServer
-        return PlexServer(baseurl, token, session=_build_plex_session())
+        return PlexServer(baseurl, token, session=_build_plex_session(baseurl))
     except Exception as exc:
         logger.error("Failed to connect to Plex using legacy token method: %s", exc)
         return None
@@ -1059,7 +1131,7 @@ def get_plex_server():
         if token and baseurl:
             try:
                 from plexapi.server import PlexServer
-                plex = PlexServer(baseurl, token, session=_build_plex_session())
+                plex = PlexServer(baseurl, token, session=_build_plex_session(baseurl))
                 # Create MyPlexAccount only when absolutely necessary, and cache the account ID
                 try:
                     temp_account = MyPlexAccount(token=token)
@@ -1819,6 +1891,13 @@ def _sync_inner():
 # --------------------------------------------------------------------------- #
 
 # ---- Login / Authentication Routes ----
+@app.route("/health", methods=["GET", "HEAD"])
+def health():
+    """Unauthenticated scheduler health probe for container healthchecks."""
+    payload, status = scheduler_health()
+    return jsonify(payload), status
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login_page():
     """Display login page and handle authentication."""
@@ -3183,31 +3262,24 @@ def test_connections() -> bool:
     return True
 
 
-def start_scheduler():
-    """Start or restart the scheduler, guaranteeing a single active job.
+def _set_scheduler_boot_state(state: str) -> None:
+    global _scheduler_boot_state
+    _scheduler_boot_state = state
 
-    1. If the scheduler isn't running, start it after the connection test.
-    2. Remove every existing job before adding the new one to avoid duplicates.
-    """
-    global scheduler
-    stop_event.clear()
-    # Recreate scheduler if it was shut down previously
-    if scheduler.state == STATE_STOPPED:
-        scheduler = BackgroundScheduler()
-    # Start the scheduler if it isn't running yet.
-    if not scheduler.running:
-        if not test_connections():
-            logger.error("Connection test failed. Scheduler will not start.")
-            return
-        scheduler.start()
-        logger.info("Scheduler started")
 
-    # Remove any existing job so exactly one remains.
+def _scheduler_is_running() -> bool:
+    try:
+        return bool(scheduler.running)
+    except Exception:  # noqa: BLE001 - scheduler may be mid-rebuild
+        return False
+
+
+def _schedule_sync_job() -> None:
+    """Replace any existing interval job with a single sync job."""
     for job in scheduler.get_jobs():
         scheduler.remove_job(job.id)
     logger.info("Removed existing scheduled job(s)")
 
-    # Add the new periodic job.
     only_watchlist = SYNC_WATCHLISTS and not any(
         [SYNC_COLLECTION, SYNC_RATINGS, SYNC_WATCHED, SYNC_LIKED_LISTS]
     )
@@ -3227,17 +3299,173 @@ def start_scheduler():
     )
 
 
+def _start_scheduler_now() -> bool:
+    """Start the scheduler after a successful connection test.
+
+    Returns True when the scheduler is running with a sync job. Safe to call
+    from the startup retry thread and from the UI: a lock prevents a second
+    BackgroundScheduler from being started.
+    """
+    global scheduler, _scheduler_expected
+    stop_event.clear()
+    with _scheduler_lock:
+        if scheduler.state == STATE_STOPPED:
+            scheduler = BackgroundScheduler()
+        already_running = scheduler.running
+
+    if not already_running:
+        if not test_connections():
+            return False
+        with _scheduler_lock:
+            if scheduler.state == STATE_STOPPED:
+                scheduler = BackgroundScheduler()
+            if not scheduler.running:
+                scheduler.start()
+                logger.info("Scheduler started")
+            _schedule_sync_job()
+    else:
+        with _scheduler_lock:
+            _schedule_sync_job()
+
+    _scheduler_expected = True
+    _set_scheduler_boot_state("running")
+    return True
+
+
+def start_scheduler():
+    """Start or restart the scheduler, guaranteeing a single active job.
+
+    1. If the scheduler isn't running, start it after the connection test.
+    2. Remove every existing job before adding the new one to avoid duplicates.
+    """
+    if _start_scheduler_now():
+        # A manual start supersedes the boot retry loop.
+        _stop_startup_retry()
+        return
+    logger.error("Connection test failed. Scheduler will not start.")
+
+
+def _startup_retry_loop() -> None:
+    """Retry the startup Plex connection with capped exponential backoff."""
+    delay = STARTUP_RETRY_INITIAL_DELAY
+    attempt = 0
+    _set_scheduler_boot_state("retrying")
+    while not _startup_retry_stop.is_set():
+        attempt += 1
+        try:
+            if _start_scheduler_now():
+                if attempt > 1:
+                    logger.info(
+                        "Startup Plex connection succeeded on attempt %d; scheduler started.",
+                        attempt,
+                    )
+                return
+        except Exception as exc:  # noqa: BLE001 - keep retrying after unexpected errors
+            logger.error("Startup scheduler attempt %d failed: %s", attempt, exc)
+        logger.warning(
+            "Startup Plex connection failed (attempt %d); retrying in %.0fs.",
+            attempt,
+            delay,
+        )
+        if _startup_retry_stop.wait(delay):
+            break
+        delay = min(delay * 2, STARTUP_RETRY_MAX_DELAY)
+    if not _scheduler_is_running() and _scheduler_expected:
+        # Shutdown or an explicit stop interrupted retries.
+        if _scheduler_boot_state == "retrying":
+            _set_scheduler_boot_state("stopped")
+
+
+def _stop_startup_retry(*, wait: bool = True) -> None:
+    """Signal the startup retry thread to exit and optionally join it."""
+    global _startup_retry_thread
+    _startup_retry_stop.set()
+    thread = _startup_retry_thread
+    if (
+        wait
+        and thread is not None
+        and thread is not threading.current_thread()
+        and thread.is_alive()
+    ):
+        thread.join(timeout=5)
+    if thread is not None and not thread.is_alive():
+        _startup_retry_thread = None
+
+
+def _begin_startup_scheduler_retry() -> None:
+    """Start a background retry loop so WSGI boot is not blocked on Plex."""
+    global _startup_retry_thread, _scheduler_expected
+    with _scheduler_lock:
+        if _scheduler_is_running():
+            _set_scheduler_boot_state("running")
+            return
+        if _startup_retry_thread is not None and _startup_retry_thread.is_alive():
+            return
+        _scheduler_expected = True
+        _set_scheduler_boot_state("starting")
+        _startup_retry_stop.clear()
+        thread = Thread(
+            target=_startup_retry_loop,
+            name="plex-startup-retry",
+            daemon=True,
+        )
+        _startup_retry_thread = thread
+        thread.start()
+    logger.info("Scheduler startup deferred until Plex is reachable.")
+
+
 def stop_scheduler():
     """Stop and remove the sync job, leaving the scheduler clean."""
-    global scheduler
+    global scheduler, _scheduler_expected
+    _stop_startup_retry()
     stop_event.set()
-    for job in scheduler.get_jobs():
-        scheduler.remove_job(job.id)
-    if scheduler.running and not scheduler.get_jobs():
-        # Shut the scheduler down when no active jobs remain.
-        scheduler.shutdown(wait=False)
-        scheduler = BackgroundScheduler()
+    with _scheduler_lock:
+        for job in scheduler.get_jobs():
+            scheduler.remove_job(job.id)
+        if scheduler.running and not scheduler.get_jobs():
+            # Shut the scheduler down when no active jobs remain.
+            scheduler.shutdown(wait=False)
+            scheduler = BackgroundScheduler()
+    _scheduler_expected = False
+    _set_scheduler_boot_state("stopped")
     logger.info("Synchronization job(s) stopped")
+
+
+def scheduler_health() -> Tuple[dict, int]:
+    """Return a public health payload and HTTP status for ``/health``.
+
+    The JSON body never includes tokens, usernames, or internal URLs.
+    """
+    running = _scheduler_is_running()
+    retry_alive = (
+        _startup_retry_thread is not None and _startup_retry_thread.is_alive()
+    )
+    state = _scheduler_boot_state
+    if running:
+        return {"status": "ok", "scheduler": "running"}, 200
+    if state in ("starting", "retrying") or retry_alive:
+        return {"status": "starting", "scheduler": "retrying"}, 200
+    if _scheduler_expected:
+        return {"status": "unhealthy", "scheduler": "stopped"}, 503
+    scheduler_label = "stopped" if state == "stopped" else "idle"
+    return {"status": "ok", "scheduler": scheduler_label}, 200
+
+
+def _shutdown_runtime() -> None:
+    """Stop retry loops and the scheduler when the process exits."""
+    try:
+        retry_alive = (
+            _startup_retry_thread is not None and _startup_retry_thread.is_alive()
+        )
+        if retry_alive or _scheduler_is_running():
+            stop_scheduler()
+        else:
+            _stop_startup_retry()
+    except Exception:  # noqa: BLE001 - never raise from interpreter shutdown
+        pass
+
+
+atexit.register(_shutdown_runtime)
 
 
 # --------------------------------------------------------------------------- #
@@ -3719,7 +3947,7 @@ def startup_init() -> None:
     # was already selected on a previous run, that's a signal sync was
     # deliberately enabled -- restore it without requiring a UI click.
     if not SAFE_MODE and load_selected_user():
-        start_scheduler()
+        _begin_startup_scheduler_retry()
 
 
 if __name__ == "__main__":

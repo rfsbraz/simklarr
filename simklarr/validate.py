@@ -162,7 +162,7 @@ def _check_plex_connection(checks: List[dict], baseurl: str, token: str) -> None
     from app import _build_plex_session, normalize_baseurl
 
     try:
-        PlexServer(normalize_baseurl(baseurl), token, session=_build_plex_session()).account()
+        PlexServer(normalize_baseurl(baseurl), token, session=_build_plex_session(baseurl)).account()
         _check(checks, "connectivity.plex", "ok", "connected to the Plex server")
     except Exception as exc:  # noqa: BLE001
         _check(checks, "connectivity.plex", "error", _scrub(f"cannot connect to Plex: {exc}", token))

@@ -1,4 +1,4 @@
-"""The container healthcheck probes /login, which answers without a session."""
+"""The container healthcheck probes /health, which answers without a session."""
 
 import os
 import sys
@@ -36,13 +36,24 @@ def test_login_page_answers_without_a_session():
     assert response.status_code == 200
 
 
-def test_healthy_when_login_returns_200():
+def test_health_page_answers_without_a_session():
+    response = app_module.app.test_client().get("/health")
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["status"] in {"ok", "starting"}
+    assert "scheduler" in payload
+    body = response.get_data(as_text=True).lower()
+    for leak in ("token", "password", "plex_baseurl", "username"):
+        assert leak not in body
+
+
+def test_healthy_when_health_returns_200():
     server, seen = _serve(200)
     try:
         assert healthcheck.check(server.server_port) == 0
     finally:
         server.shutdown()
-    assert seen["path"] == "/login"
+    assert seen["path"] == "/health"
 
 
 def test_unhealthy_on_server_error():
@@ -51,6 +62,15 @@ def test_unhealthy_on_server_error():
         assert healthcheck.check(server.server_port) == 1
     finally:
         server.shutdown()
+
+
+def test_unhealthy_when_health_returns_503():
+    server, seen = _serve(503)
+    try:
+        assert healthcheck.check(server.server_port) == 1
+    finally:
+        server.shutdown()
+    assert seen["path"] == "/health"
 
 
 def test_unhealthy_when_nothing_listens():

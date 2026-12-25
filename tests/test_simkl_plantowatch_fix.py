@@ -18,16 +18,14 @@ Covers:
 
 import os
 import sys
-from typing import Any, Dict, List, Optional
-from unittest.mock import MagicMock, patch, call
+from unittest.mock import MagicMock, patch
 
-import pytest
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from simkl_utils import get_simkl_history, simkl_movie_key
+from simkl_utils import get_simkl_history
 
 
 # ---------------------------------------------------------------------------

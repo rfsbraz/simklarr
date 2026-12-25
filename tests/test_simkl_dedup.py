@@ -6,7 +6,6 @@ on Simkl, preventing redundant API calls (duplicate prevention).
 import os
 import sys
 
-import pytest
 
 # Ensure the project root is importable
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

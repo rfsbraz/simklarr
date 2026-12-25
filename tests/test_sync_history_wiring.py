@@ -1,8 +1,6 @@
 """The full sync sends the same history to each side as before the diff moved to utils."""
 
 import app
-import plex_utils
-import simkl_utils
 import pytest
 
 

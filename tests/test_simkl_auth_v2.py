@@ -9,7 +9,6 @@ import os
 import sys
 import tempfile
 import time
-from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
 import pytest

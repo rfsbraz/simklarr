@@ -8,7 +8,7 @@ import base64
 import hashlib
 import os
 import secrets
-from typing import Optional, Tuple
+from typing import Tuple
 from urllib.parse import quote, urlencode
 
 import requests

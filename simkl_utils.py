@@ -4,7 +4,7 @@ import logging
 import os
 import time
 from datetime import datetime
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import requests
 from plexapi.exceptions import BadRequest
@@ -305,7 +305,7 @@ def get_simkl_watchlist(headers: dict, media_type: str = "all") -> dict:
 
 def _simkl_collection_identity(media_type: str, item: dict) -> set:
     """Return stable identity tokens for a Plex or Simkl media item."""
-    tokens = set()
+    tokens: set[tuple] = set()
     ids = item.get("ids", {}) or {}
     for key, value in ids.items():
         if value not in (None, ""):
@@ -329,7 +329,7 @@ def _simkl_tracked_collection_identities(data: dict) -> set:
         ("anime", "show", ("show", "anime")),
     ):
         for entry in data.get(bucket, []) or []:
-            media = {}
+            media: dict = {}
             for object_key in object_keys:
                 media = entry.get(object_key, {}) or {}
                 if media:
@@ -559,7 +559,7 @@ def _save_watchlist_snapshot(titles: List[set], key: str) -> None:
 
 def _count(obj, attr: str) -> int:
     value = getattr(obj, attr, 0)
-    return value if isinstance(value, (int, float)) else 0
+    return int(value) if isinstance(value, (int, float)) else 0
 
 
 def _plex_title_watched(plex, guids: List[str]) -> bool:
@@ -739,7 +739,7 @@ def sync_watchlist_plex_simkl(
         ("anime", "show", ("show", "anime")),
     ):
         for entry in simkl_data.get(bucket, []) or []:
-            media = {}
+            media: dict = {}
             for object_key in object_keys:
                 media = entry.get(object_key, {}) or {}
                 if media:
@@ -774,7 +774,7 @@ def sync_watchlist_plex_simkl(
         for guid, item in plex_index.items():
             if guid in skip_simkl_add or _plex_id_tokens(item) & simkl_tokens:
                 continue
-            obj: Dict[str, Union[str, int, dict]] = {"title": getattr(item, "title", None)}
+            obj: Dict[str, Any] = {"title": getattr(item, "title", None)}
             year = normalize_year(getattr(item, "year", None))
             if year is not None:
                 obj["year"] = year
@@ -927,7 +927,7 @@ def update_saved_activities(activities: dict) -> None:
 
 def _dig(data: dict, dotted_path: str):
     """Return ``data`` navigated through a dotted ``a.b.c`` path or ``None``."""
-    node = data
+    node: Any = data
     for part in dotted_path.split("."):
         if not isinstance(node, dict):
             return None
@@ -1423,7 +1423,7 @@ def get_simkl_history(
     headers: dict, *, date_from: Optional[str] = None
 ) -> Tuple[
     Dict[str, Tuple[str, Optional[int], Optional[str]]],
-    Dict[str, Tuple[str, str, Optional[str]]],
+    Dict[Union[str, Tuple[str, str]], Tuple[str, str, Optional[str]]],
 ]:
     """Return Simkl movie and episode history keyed on best GUID.
 
@@ -1438,7 +1438,7 @@ def get_simkl_history(
         - Episodes: Dict[guid, (show_title, episode_code, watched_at)]
     """
     movies: Dict[str, Tuple[str, Optional[int], Optional[str]]] = {}
-    episodes: Dict[str, Tuple[str, str, Optional[str]]] = {}
+    episodes: Dict[Union[str, Tuple[str, str]], Tuple[str, str, Optional[str]]] = {}
 
     logger.info("Fetching Simkl all-items (full)…")
     resp = simkl_request(
@@ -1479,9 +1479,9 @@ def get_simkl_history(
             if guid not in movies:
                 watched_at = movie_item.get("last_watched_at")
                 movies[guid] = (
-                    m.get("title"),
+                    str(m.get("title") or ""),
                     normalize_year(m.get("year")),
-                    watched_at,
+                    watched_at if isinstance(watched_at, str) else None,
                 )
 
         # Only include episodes from shows that are completed or watching
@@ -1509,25 +1509,25 @@ def get_simkl_history(
                         "number": episode_num,
                         "ids": episode.get("ids", {}),
                     }
-                    guid = simkl_episode_key(show, e)
-                    if not guid:
+                    episode_key = simkl_episode_key(show, e)
+                    if not episode_key:
                         continue
-                    if guid not in episodes:
-                        episodes[guid] = (
-                            show.get("title"),
+                    if episode_key not in episodes:
+                        episodes[episode_key] = (
+                            str(show.get("title") or ""),
                             f"S{season_num:02d}E{episode_num:02d}",
-                            episode.get("watched_at"),
+                            episode.get("watched_at") if isinstance(episode.get("watched_at"), str) else None,
                         )
 
     return movies, episodes
 
 
 def update_simkl(headers: dict, movies: List[Tuple[str, Optional[int], Optional[str], Optional[str]]], episodes: List[Tuple[str, str, Optional[str], Optional[str]]]) -> None:
-    payload = {}
+    payload: Dict[str, list] = {}
     if movies:
         payload["movies"] = []
         for title, year, guid, watched_at in movies:
-            item = {"title": title, "year": normalize_year(year)}
+            item: Dict[str, Any] = {"title": title, "year": normalize_year(year)}
             ids = guid_to_ids(guid) if guid else {}
             if not ids:
                 ids = simkl_search_ids(headers, title, is_movie=True, year=year)
@@ -1540,7 +1540,7 @@ def update_simkl(headers: dict, movies: List[Tuple[str, Optional[int], Optional[
             payload["movies"].append(item)
 
     if episodes:
-        shows: Dict[str, dict] = {}
+        shows: Dict[tuple, dict] = {}
         for show_title, code, guid, watched_at in episodes:
             ids = guid_to_ids(guid) if guid else {}
             if not ids:
@@ -1596,7 +1596,7 @@ def scrobble_item_to_simkl(headers: dict, item_data: dict, progress: float = 100
     """
     try:
         # Use scrobble endpoint with 100% progress to mark as watched
-        payload = {
+        payload: Dict[str, Any] = {
             "progress": progress
         }
         
@@ -1813,7 +1813,7 @@ def sync_simkl_ratings(plex, headers, simkl_ratings: Optional[List[dict]] = None
                     if simkl_index is not None and _simkl_differs(item, rating, simkl_index):
                         continue
                     guid = best_guid(item)
-                    obj: Dict[str, Union[str, int, dict]] = {
+                    obj: Dict[str, Any] = {
                         "title": item.title,
                         "rating": int(round(float(rating))),
                         "rated_at": rated_now,
@@ -1838,7 +1838,7 @@ def sync_simkl_ratings(plex, headers, simkl_ratings: Optional[List[dict]] = None
                     if simkl_index is not None and _simkl_differs(item, rating, simkl_index):
                         continue
                     guid = best_guid(item)
-                    obj: Dict[str, Union[str, int, dict]] = {
+                    obj = {
                         "title": item.title,
                         "rating": int(round(float(rating))),
                         "rated_at": rated_now,

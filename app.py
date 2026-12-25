@@ -13,13 +13,11 @@ from urllib.parse import quote, urlsplit
 import json
 import logging
 import secrets
-import hashlib
 import hmac
 import threading
 from collections import deque
 from datetime import datetime, timezone
-from numbers import Number
-from typing import Dict, List, Optional, Set, Tuple, Union
+from typing import Any, Deque, Dict, Optional
 from functools import wraps
 import time
 
@@ -39,10 +37,7 @@ from flask import session
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.schedulers.base import STATE_STOPPED
 from threading import Event, Lock, Thread
-from plexapi.server import PlexServer
 from plexapi.myplex import MyPlexAccount
-from plexapi.exceptions import BadRequest, NotFound
-from getpass import getpass
 
 # Plex moved watchlist and other account endpoints from the old
 # ``metadata.provider.plex.tv`` domain to ``discover.provider.plex.tv``.
@@ -52,26 +47,15 @@ MyPlexAccount.METADATA = MyPlexAccount.DISCOVER
 
 from utils import (
     env_get,
-    to_iso_z,
     normalize_year,
-    _parse_guid_value,
     best_guid,
     imdb_guid,
     get_show_from_library,
     find_item_by_guid,
-    ensure_collection,
-    movie_key,
-    guid_to_ids,
-    valid_guid,
-    episode_key,
-    simkl_episode_key,
     episodes_missing_from,
 )
 from plex_utils import (
-    get_plex_history,
     update_plex,
-    get_user_plex_history,
-    get_user_watch_counts,
     get_owner_watch_counts,
     get_managed_user_watch_counts,
     get_owner_plex_history,
@@ -84,8 +68,6 @@ from plex_utils import (
 import simkl_auth
 from simkl_utils import (
     simkl_request,
-    simkl_search_ids,
-    simkl_movie_key,
     get_simkl_history,
     update_simkl,
     sync_simkl_ratings,
@@ -153,7 +135,7 @@ class RingBufferLogHandler(logging.Handler):
 
     def __init__(self, maxlen: int):
         super().__init__()
-        self._buffer = deque(maxlen=maxlen)
+        self._buffer: Deque[Dict[str, Any]] = deque(maxlen=maxlen)
         self._lock = threading.Lock()
         self._counter = 0
         self._error_count = 0
@@ -163,17 +145,17 @@ class RingBufferLogHandler(logging.Handler):
             message = record.getMessage()
         except Exception:  # noqa: BLE001 - never let logging raise
             return
-        entry = {
-            "time": datetime.fromtimestamp(record.created).strftime("%Y-%m-%d %H:%M:%S"),
-            "level": record.levelname,
-            "logger": record.name,
-            "message": message,
-        }
         with self._lock:
             self._counter += 1
             if record.levelno >= logging.ERROR:
                 self._error_count += 1
-            entry["id"] = self._counter
+            entry: Dict[str, Any] = {
+                "id": self._counter,
+                "time": datetime.fromtimestamp(record.created).strftime("%Y-%m-%d %H:%M:%S"),
+                "level": record.levelname,
+                "logger": record.name,
+                "message": message,
+            }
             self._buffer.append(entry)
 
     def get_since(self, since_id: int, limit: Optional[int] = None):
@@ -319,7 +301,7 @@ CSRF_EXEMPT_ENDPOINTS = {"login_page", "plex_webhook", "static"}
 # request.url_root uses the external address and scheme. ``x_for`` is set from
 # the trusted-proxy count above so client IPs used for rate limiting are only
 # taken from X-Forwarded-For when a proxy is actually declared.
-app.wsgi_app = ProxyFix(
+app.wsgi_app = ProxyFix(  # type: ignore[method-assign]
     app.wsgi_app, x_for=TRUSTED_PROXY_COUNT, x_proto=1, x_host=1
 )
 # Generate a strong random secret key if not provided via env
@@ -393,7 +375,7 @@ WATCHLIST_REMOVAL_SYNC_ENV = "SIMKLARR_WATCHLIST_REMOVAL_SYNC"
 WATCHLIST_REMOVAL_SYNC = _env_flag(WATCHLIST_REMOVAL_SYNC_ENV, False)
 
 # Redirect URI management – saved URIs and active selection per service
-REDIRECT_URIS = {
+REDIRECT_URIS: Dict[str, Any] = {
     "simkl": {"saved": [], "active": ""},
 }
 
@@ -412,7 +394,7 @@ stop_event = Event()
 # Snapshot of the most recent / current sync run, surfaced on the Sync page so
 # the user can see when a run started, when it finished and what triggered it.
 _sync_state_lock = Lock()
-SYNC_STATE = {
+SYNC_STATE: Dict[str, Any] = {
     "running": False,
     "trigger": None,     # "scheduled" | "once" | "live"
     "mode": None,        # "full" | "watchlist"
@@ -1099,51 +1081,6 @@ def get_plex_account():
 
 
 # --------------------------------------------------------------------------- #
-# UTILITIES
-# --------------------------------------------------------------------------- #
-def to_iso_z(value) -> Optional[str]:
-    """Convert any ``viewedAt`` variant to ISO-8601 UTC ("...Z")."""
-    if value is None:
-        return None
-
-    if isinstance(value, datetime):  # datetime / pendulum / arrow
-        if value.tzinfo is None:
-            # PlexAPI creates naive datetimes in the system's local timezone
-            # via datetime.fromtimestamp().  Use astimezone() so Python treats
-            # them as local time and converts to UTC correctly.
-            value = value.astimezone(timezone.utc)
-        return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-
-    if isinstance(value, Number):  # int / float
-        return datetime.utcfromtimestamp(value).isoformat() + "Z"
-
-    if isinstance(value, str):  # str
-        try:  # integer as text
-            return datetime.utcfromtimestamp(int(value)).isoformat() + "Z"
-        except (TypeError, ValueError):
-            pass
-        try:  # ISO string
-            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-        except ValueError:
-            pass
-
-    logger.warning("Unrecognized viewedAt format: %r (%s)", value, type(value))
-    return None
-
-
-def normalize_year(value: Union[str, int, None]) -> Optional[int]:
-    """Return ``value`` as ``int`` if possible, otherwise ``None``."""
-    if value is None:
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        logger.debug("Invalid year value: %r", value)
-        return None
-
-
-# --------------------------------------------------------------------------- #
 # AUTH TOKENS
 # --------------------------------------------------------------------------- #
 def load_auth() -> dict:
@@ -1243,7 +1180,7 @@ def refresh_simkl_token_if_due() -> bool:
         _simkl_refresh_state["last_attempt"] = now
         try:
             data = simkl_auth.refresh_tokens(
-                tokens["refresh_token"], tokens.get("client_id"), USER_AGENT
+                tokens["refresh_token"], tokens.get("client_id") or "", USER_AGENT
             )
         except simkl_auth.SimklAuthError as exc:
             logger.error("Failed to refresh Simkl token: %s", exc)
@@ -2909,8 +2846,7 @@ def api_get_users():
         return jsonify({"success": False, "error": "Authorization required"})
     
     server_name = request.args.get('server')
-    user_id = request.args.get('user')
-    
+
     if not server_name:
         return jsonify({"success": False, "error": "Server name required"})
     
@@ -2948,10 +2884,7 @@ def api_get_users():
             
             # Update global account reference
             plex_account = account
-        
-        server_name = request.args.get('server')
-        user_id = request.args.get('user')
-        
+
         # Get owner info
         owner = {
             "id": account.id,
@@ -3462,15 +3395,13 @@ def mark_as_watched_for_user(
             # For managed users, use scrobble method
             try:
                 # Get the managed user object using cached users
-                user_lookup_start = time.time()
                 managed_user = None
                 cached_users = get_cached_users(account)
                 for user in cached_users:
                     if str(user.id) == str(user_data["id"]):
                         managed_user = user
                         break
-                user_lookup_duration = time.time() - user_lookup_start
-                
+
                 if managed_user:
                     # Switch to the managed user's account for marking as watched
                     try:

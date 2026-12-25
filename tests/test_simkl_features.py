@@ -9,9 +9,7 @@ import json
 import os
 import sys
 import tempfile
-from typing import Any, Dict, Optional
-from unittest import mock
-from unittest.mock import MagicMock, patch, PropertyMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -29,8 +27,6 @@ from simkl_utils import (
     update_saved_activities,
     _load_saved_activities,
     _save_activities,
-    ACTIVITIES_FILE,
-    # Feature #2 – /sync/all-items
     get_simkl_all_items,
     parse_all_items_response,
     # Feature #3 – Watchlist / plan-to-watch
@@ -254,7 +250,7 @@ class TestWatchlistSync:
     def test_add_items_watching(self, mock_req):
         mock_req.return_value = _mock_response({"added": {"shows": 1}})
         shows = [{"title": "The Bear", "ids": {"imdb": "tt14452776"}}]
-        result = add_items_to_simkl_list(FAKE_HEADERS, shows=shows, target_list="watching")
+        add_items_to_simkl_list(FAKE_HEADERS, shows=shows, target_list="watching")
         call_payload = mock_req.call_args[1]["json"]
         assert call_payload["shows"][0]["to"] == "watching"
 
@@ -278,7 +274,7 @@ class TestWatchlistSync:
     @patch("simkl_utils.simkl_request")
     def test_get_watchlist(self, mock_req):
         mock_req.return_value = _mock_response({"movies": [], "shows": []})
-        result = get_simkl_watchlist(FAKE_HEADERS, media_type="movies")
+        get_simkl_watchlist(FAKE_HEADERS, media_type="movies")
         call_args = mock_req.call_args
         assert "/sync/all-items/movies/" in call_args[0][1]
 
@@ -363,7 +359,7 @@ class TestScrobbleLifecycle:
     @patch("simkl_utils.simkl_request")
     def test_scrobble_start(self, mock_req):
         mock_req.return_value = _mock_response({"result": "success"})
-        result = simkl_scrobble_start(FAKE_HEADERS, self.MOVIE_DATA, 0.0)
+        simkl_scrobble_start(FAKE_HEADERS, self.MOVIE_DATA, 0.0)
         assert mock_req.call_args[0][1] == "/scrobble/start"
         payload = mock_req.call_args[1]["json"]
         assert payload["progress"] == 0.0
@@ -371,7 +367,7 @@ class TestScrobbleLifecycle:
     @patch("simkl_utils.simkl_request")
     def test_scrobble_pause(self, mock_req):
         mock_req.return_value = _mock_response({"result": "success"})
-        result = simkl_scrobble_pause(FAKE_HEADERS, self.MOVIE_DATA, 45.0)
+        simkl_scrobble_pause(FAKE_HEADERS, self.MOVIE_DATA, 45.0)
         assert mock_req.call_args[0][1] == "/scrobble/pause"
         payload = mock_req.call_args[1]["json"]
         assert payload["progress"] == 45.0
@@ -379,7 +375,7 @@ class TestScrobbleLifecycle:
     @patch("simkl_utils.simkl_request")
     def test_scrobble_stop_marks_watched(self, mock_req):
         mock_req.return_value = _mock_response({"result": "success"})
-        result = simkl_scrobble_stop(FAKE_HEADERS, self.MOVIE_DATA, 85.0)
+        simkl_scrobble_stop(FAKE_HEADERS, self.MOVIE_DATA, 85.0)
         assert mock_req.call_args[0][1] == "/scrobble/stop"
         payload = mock_req.call_args[1]["json"]
         assert payload["progress"] == 85.0
@@ -496,7 +492,7 @@ class TestAnimeHandling:
             "ids": {"mal": 16498, "tvdb": 267440},
             "seasons": [{"number": 1, "episodes": [{"number": 1}, {"number": 2}]}],
         }]
-        result = update_simkl_anime(FAKE_HEADERS, anime, use_tvdb_anime_seasons=True)
+        update_simkl_anime(FAKE_HEADERS, anime, use_tvdb_anime_seasons=True)
         payload = mock_req.call_args[1]["json"]
         assert payload["shows"][0]["use_tvdb_anime_seasons"] is True
         assert payload["shows"][0]["title"] == "Attack on Titan"

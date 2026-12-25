@@ -9,7 +9,7 @@ extra dependency.
 import json
 import os
 import re
-from typing import Any, Dict, List, Mapping, NamedTuple, Tuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 SCHEMA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "schema")
 
@@ -47,7 +47,7 @@ def _is_type(value: Any, expected: str) -> bool:
     }[expected]
 
 
-def validate(value: Any, schema: dict, root: dict = None, path: str = "") -> List[Violation]:
+def validate(value: Any, schema: dict, root: Optional[dict] = None, path: str = "") -> List[Violation]:
     """Return the problems in ``value``, each with its field path. Empty means valid."""
     root = root or schema
     if "$ref" in schema:
@@ -123,7 +123,7 @@ def coerce_env(environ: Mapping[str, str], schema: dict) -> Tuple[Dict[str, Any]
             candidates.append(legacy["to"] + name[len(legacy["from"]):])
         for candidate in candidates:
             raw = environ.get(candidate)
-            if raw in (None, ""):
+            if raw is None or raw == "":
                 continue
             value, error = _coerce(raw, spec)
             if error:

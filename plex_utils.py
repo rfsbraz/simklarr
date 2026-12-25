@@ -2,7 +2,7 @@ import logging
 import os
 import json
 from datetime import datetime
-from typing import Dict, Optional, Set, Tuple
+from typing import Any, Dict, Optional, Set, Tuple, Union
 
 from utils import (
     env_get,
@@ -77,7 +77,7 @@ def migrate_legacy_state() -> None:
         logger.error("Failed to migrate legacy state: %s", exc)
 
 
-def _load_state() -> Dict[str, dict]:
+def _load_state() -> Dict[str, Any]:
     """Load persistent state from :data:`STATE_FILE`."""
     if os.path.exists(STATE_FILE):
         try:
@@ -90,7 +90,7 @@ def _load_state() -> Dict[str, dict]:
     return {"schema": STATE_SCHEMA_VERSION, "lastSync": None, "guid_cache": {}}
 
 
-def _save_state(data: Dict[str, dict]) -> None:
+def _save_state(data: Dict[str, Any]) -> None:
     """Persist ``data`` to :data:`STATE_FILE`."""
     try:
         os.makedirs(STATE_DIR, exist_ok=True)
@@ -100,12 +100,12 @@ def _save_state(data: Dict[str, dict]) -> None:
         logger.debug("Failed to save state file: %s", exc)
 
 
-def load_state() -> Dict[str, dict]:
+def load_state() -> Dict[str, Any]:
     """Public helper to load the entire state."""
     return _load_state()
 
 
-def save_state(state: Dict[str, dict]) -> None:
+def save_state(state: Dict[str, Any]) -> None:
     """Public helper to persist the entire state."""
     _save_state(state)
 
@@ -202,7 +202,7 @@ def get_managed_user_watch_counts(account, user_id) -> Dict[str, int]:
 
 
 def get_owner_plex_history(account, mindate: Optional[str] = None) -> Tuple[
-    Dict[str, Dict[str, Optional[str]]],
+    Dict[str, Dict[str, Optional[Union[str, int]]]],
     Dict[str, Dict[str, Optional[str]]],
 ]:
     """
@@ -216,7 +216,7 @@ def get_owner_plex_history(account, mindate: Optional[str] = None) -> Tuple[
     Returns:
         Tuple of (movies_dict, episodes_dict) keyed by GUID
     """
-    movies: Dict[str, Dict[str, Optional[str]]] = {}
+    movies: Dict[str, Dict[str, Optional[Union[str, int]]]] = {}
     episodes: Dict[str, Dict[str, Optional[str]]] = {}
 
     logger.info(
@@ -251,7 +251,7 @@ def get_owner_plex_history(account, mindate: Optional[str] = None) -> Tuple[
         history_mindate = None
         if mindate:
             try:
-                from datetime import datetime as _dt, timezone as _tz
+                from datetime import datetime as _dt
                 history_mindate = _dt.fromisoformat(mindate.replace("Z", "+00:00"))
             except (TypeError, ValueError) as conv_exc:
                 logger.warning("Could not parse mindate %r, doing full sync: %s", mindate, conv_exc)
@@ -304,7 +304,7 @@ def get_owner_plex_history(account, mindate: Optional[str] = None) -> Tuple[
                     else:
                         guid = None
                         
-                    if None in (season, number, show):
+                    if season is None or number is None or show is None:
                         continue
                     code = f"S{int(season):02d}E{int(number):02d}"
 
@@ -396,7 +396,7 @@ def get_owner_plex_history(account, mindate: Optional[str] = None) -> Tuple[
                                 season_num = getattr(episode, 'seasonNumber', None)
                                 episode_num = getattr(episode, 'episodeNumber', None)
                                 show_title = getattr(episode, 'grandparentTitle', None)
-                                if None in (season_num, episode_num, show_title):
+                                if season_num is None or episode_num is None or show_title is None:
                                     continue
                                 code = f"S{int(season_num):02d}E{int(episode_num):02d}"
                                 if not guid or not valid_guid(guid) or guid in episodes:
@@ -440,7 +440,7 @@ def get_owner_plex_history(account, mindate: Optional[str] = None) -> Tuple[
 
 
 def get_managed_user_plex_history(account, user_id, server_name=None, mindate: Optional[str] = None) -> Tuple[
-    Dict[str, Dict[str, Optional[str]]],
+    Dict[str, Dict[str, Optional[Union[str, int]]]],
     Dict[str, Dict[str, Optional[str]]],
 ]:
     """
@@ -462,7 +462,7 @@ def get_managed_user_plex_history(account, user_id, server_name=None, mindate: O
     Returns:
         Tuple of (movies_dict, episodes_dict) keyed by GUID
     """
-    movies: Dict[str, Dict[str, Optional[str]]] = {}
+    movies: Dict[str, Dict[str, Optional[Union[str, int]]]] = {}
     episodes: Dict[str, Dict[str, Optional[str]]] = {}
     
     logger.info(
@@ -558,7 +558,7 @@ def get_managed_user_plex_history(account, user_id, server_name=None, mindate: O
                         else:
                             guid = None
                             
-                        if None in (season, number, show):
+                        if season is None or number is None or show is None:
                             continue
                         code = f"S{int(season):02d}E{int(number):02d}"
                         
@@ -671,7 +671,7 @@ def get_managed_user_plex_history(account, user_id, server_name=None, mindate: O
                                     episode_num = getattr(episode, 'episodeNumber', None)
                                     show_title = getattr(episode, 'grandparentTitle', None)
 
-                                    if None in (season_num, episode_num, show_title):
+                                    if season_num is None or episode_num is None or show_title is None:
                                         continue
 
                                     code = f"S{int(season_num):02d}E{int(episode_num):02d}"
@@ -741,7 +741,7 @@ def get_managed_user_plex_history(account, user_id, server_name=None, mindate: O
 
 
 def get_plex_history(plex, mindate: Optional[str] = None) -> Tuple[
-    Dict[str, Dict[str, Optional[str]]],
+    Dict[str, Dict[str, Optional[Union[str, int]]]],
     Dict[str, Dict[str, Optional[str]]],
 ]:
     """
@@ -762,7 +762,7 @@ def get_plex_history(plex, mindate: Optional[str] = None) -> Tuple[
 
 
 def get_user_plex_history(plex, user_id=None, mindate: Optional[str] = None) -> Tuple[
-    Dict[str, Dict[str, Optional[str]]],
+    Dict[str, Dict[str, Optional[Union[str, int]]]],
     Dict[str, Dict[str, Optional[str]]],
 ]:
     """
@@ -815,7 +815,7 @@ def get_user_watch_counts(plex, user_id=None) -> Dict[str, int]:
 
 
 def get_server_based_history(plex, mindate: Optional[str] = None) -> Tuple[
-    Dict[str, Dict[str, Optional[str]]],
+    Dict[str, Dict[str, Optional[Union[str, int]]]],
     Dict[str, Dict[str, Optional[str]]],
 ]:
     """
@@ -823,7 +823,7 @@ def get_server_based_history(plex, mindate: Optional[str] = None) -> Tuple[
     This is the original implementation that works with PlexServer tokens.
     Supports incremental sync via ``mindate`` when available.
     """
-    movies: Dict[str, Dict[str, Optional[str]]] = {}
+    movies: Dict[str, Dict[str, Optional[Union[str, int]]]] = {}
     episodes: Dict[str, Dict[str, Optional[str]]] = {}
 
     logger.info(
@@ -882,7 +882,7 @@ def get_server_based_history(plex, mindate: Optional[str] = None) -> Tuple[
                     else:
                         guid = None
                         
-                    if None in (season, number, show):
+                    if season is None or number is None or show is None:
                         continue
                     code = f"S{int(season):02d}E{int(number):02d}"
 
@@ -999,8 +999,8 @@ def update_plex(
     # GUIDs and parent rating keys in one paginated operation. Build both
     # lookup shapes once so a large Simkl import does not execute
     # section/show/allLeaves requests for every episode individually.
-    episode_guid_lookup: Dict[str, object] = {}
-    episode_show_position_lookup: Dict[Tuple[str, int, int], object] = {}
+    episode_guid_lookup: Dict[str, Any] = {}
+    episode_show_position_lookup: Dict[Tuple[str, int, int], Any] = {}
     if episodes:
         for section in plex.library.sections():
             if section.type != "show":
@@ -1019,8 +1019,8 @@ def update_plex(
                 primary_guid = getattr(episode, "guid", None)
                 if primary_guid:
                     episode_guid_lookup[primary_guid] = episode
-                for episode_guid in getattr(episode, "guids", []) or []:
-                    guid_id = getattr(episode_guid, "id", None)
+                for guid_obj in getattr(episode, "guids", []) or []:
+                    guid_id = getattr(guid_obj, "id", None)
                     if guid_id:
                         episode_guid_lookup[guid_id] = episode
 
@@ -1047,9 +1047,9 @@ def update_plex(
 
     # Resolve each incoming show GUID at most once. The existing GUID index
     # scans Plex shows once and then performs O(1) exact lookups.
-    resolved_show_lookup: Dict[str, Optional[object]] = {}
+    resolved_show_lookup: Dict[str, Optional[Any]] = {}
 
-    def resolve_show(show_guid: str) -> Optional[object]:
+    def resolve_show(show_guid: str) -> Optional[Any]:
         if show_guid not in resolved_show_lookup:
             try:
                 show_obj = find_item_by_guid(plex, show_guid)
@@ -1064,7 +1064,7 @@ def update_plex(
     # Only used if the bulk episode query was unavailable or its episode rows
     # lacked parent rating keys. Cache all leaves per exact show GUID so the
     # compatibility path still performs at most one remote lookup per show.
-    fallback_episode_lookup: Dict[str, Dict[Tuple[int, int], object]] = {}
+    fallback_episode_lookup: Dict[str, Dict[Tuple[int, int], Any]] = {}
 
     def log_progress(processed: int) -> None:
         if total_items >= 100 and processed and (
@@ -1143,7 +1143,7 @@ def update_plex(
                 continue
 
         if show_guid and show_obj is not None and show_guid not in fallback_episode_lookup:
-            show_episodes: Dict[Tuple[int, int], object] = {}
+            show_episodes: Dict[Tuple[int, int], Any] = {}
             try:
                 for show_episode in show_obj.episodes():
                     show_episode_key = _episode_position_key(

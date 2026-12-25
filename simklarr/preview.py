@@ -9,10 +9,9 @@ locally and no token is refreshed.
 """
 
 import contextlib
-import os
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from typing import Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 import simkl_utils
 from plex_utils import _is_watched
@@ -308,7 +307,7 @@ def _count(section: dict, side: str) -> int:
 
 def run() -> dict:
     """Return the preview report. It never raises for a bad setup, see "blocked" and "errors"."""
-    report: Dict[str, object] = {
+    report: Dict[str, Any] = {
         "dry_run": True,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "blocked": None,

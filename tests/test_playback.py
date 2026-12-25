@@ -8,7 +8,6 @@ Simkl->Plex / Plex->Simkl syncs, plus the app-level wiring/toggle.
 import os
 import sys
 import tempfile
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 # app import needs config/state dirs
@@ -143,7 +142,8 @@ class TestPlaybackWiring:
         assert app.SYNC_PLAYBACK is True
 
     def test_sync_block_references_playback(self):
-        import app, inspect
+        import app
+        import inspect
         src = inspect.getsource(app._sync_inner)
         assert "SYNC_PLAYBACK" in src
         assert "sync_plex_playback_to_simkl" in src

@@ -5,7 +5,7 @@ import re
 import unicodedata
 from datetime import datetime, timezone
 from numbers import Number
-from typing import Dict, Optional, Tuple, Union
+from typing import Any, Dict, Optional, Tuple, Union, cast
 from plexapi.exceptions import NotFound
 
 logger = logging.getLogger(__name__)
@@ -91,7 +91,7 @@ def to_iso_z(value) -> Optional[str]:
         return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
     if isinstance(value, Number):
-        return datetime.utcfromtimestamp(value).isoformat() + "Z"
+        return datetime.utcfromtimestamp(float(cast(Any, value))).isoformat() + "Z"
 
     if isinstance(value, str):
         try:
@@ -256,8 +256,8 @@ def get_show_from_library(plex, title):
 
 
 # Cache for library sections to avoid repeated API calls
-_cached_sections = {}
-_cached_sections_timestamp = {}
+_cached_sections: Dict[str, Any] = {}
+_cached_sections_timestamp: Dict[str, float] = {}
 SECTION_CACHE_DURATION = 600  # 10 minutes
 
 # GUID index cache for fast lookups (built once, valid for SECTION_CACHE_DURATION)
